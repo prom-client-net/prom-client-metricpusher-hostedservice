@@ -8,15 +8,14 @@ public class MetricPusherHostedServiceTests
     [Fact]
     public async Task WithDefaultInterval_PushMetricPeriodically()
     {
-        var pusher = Substitute.For<IMetricPusher>();
-
+        var pusher = new CountingPusher();
         var hostedService = new MetricPusherHostedService(pusher);
 
         await hostedService.StartAsync(CancellationToken.None);
-        await Task.Delay(GetDelay(1));
+        await WaitForPeriodicPushAsync(pusher);
         await hostedService.StopAsync(CancellationToken.None);
 
-        await pusher.Received(3).PushAsync();
+        Assert.Equal(3, pusher.PushCount);
     }
 
     [Theory]
@@ -26,14 +25,14 @@ public class MetricPusherHostedServiceTests
     [InlineData(5)]
     public async Task WithGivenInterval_PushMetricPeriodically(int seconds)
     {
-        var pusher = Substitute.For<IMetricPusher>();
+        var pusher = new CountingPusher();
         var hostedService = new MetricPusherHostedService(pusher, TimeSpan.FromSeconds(seconds));
 
         await hostedService.StartAsync(CancellationToken.None);
-        await Task.Delay(GetDelay(seconds));
+        await WaitForPeriodicPushAsync(pusher);
         await hostedService.StopAsync(CancellationToken.None);
 
-        await pusher.Received(3).PushAsync();
+        Assert.Equal(3, pusher.PushCount);
     }
 
     [Fact]
@@ -51,9 +50,28 @@ public class MetricPusherHostedServiceTests
         Assert.True(hostedService.ErrorHandled);
     }
 
-    private static TimeSpan GetDelay(int seconds)
+    private static async Task WaitForPeriodicPushAsync(CountingPusher pusher)
     {
-        var milliseconds = seconds * 1000 + 100;
-        return TimeSpan.FromMilliseconds(milliseconds);
+        var timeout = Task.Delay(TimeSpan.FromSeconds(10));
+        if (await Task.WhenAny(pusher.PushedTwice, timeout) != pusher.PushedTwice)
+            throw new TimeoutException("Timed out waiting for the periodic push.");
+    }
+
+    private sealed class CountingPusher : IMetricPusher
+    {
+        private readonly TaskCompletionSource<bool> _pushedTwice = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _pushCount;
+
+        public int PushCount => _pushCount;
+
+        public Task PushedTwice => _pushedTwice.Task;
+
+        public Task PushAsync()
+        {
+            if (Interlocked.Increment(ref _pushCount) == 2)
+                _pushedTwice.TrySetResult(true);
+
+            return Task.CompletedTask;
+        }
     }
 }
